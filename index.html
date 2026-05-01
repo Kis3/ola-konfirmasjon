@@ -1320,6 +1320,12 @@ function render(){
     ctx.fillStyle = '#aaffaa';
     ctx.fillText('Sett fyr på fyrverkeriet nedenfor! 🔥', SW/2, SH*0.38 + 34);
 
+    // Gave-tekst
+    ctx.font = '13px Arial, sans-serif';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = `rgba(180,220,255,${0.8 * pulse})`;
+    ctx.fillText('💰 La pengene vokse, med 2200,- i fond', SW/2, SH*0.38 + 56);
+
     // Pulsande stjernerekkje
     ctx.font = '16px Arial';
     ctx.shadowBlur = 6;
