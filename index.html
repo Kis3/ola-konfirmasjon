@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Olas konfirmasjons-spill 🎉</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #070710;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+  user-select: none;
+}
+#wrap { display: flex; flex-direction: column; align-items: center; }
+#topbar {
+  display: flex; align-items: center; gap: 12px;
+  width: 960px; margin-bottom: 5px;
+}
+#gametitle { color: #fff; font-size: 15px; font-weight: bold; letter-spacing: 2px; flex: 1; }
+#timedisp { color: #555; font-size: 11px; }
+canvas#sim {
+  display: block; cursor: crosshair;
+  image-rendering: pixelated;
+  border: 2px solid #222;
+}
+#ui {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 5px; margin-top: 6px; width: 960px;
+}
+.mat-btn {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 5px;
+  border: 2px solid transparent; cursor: pointer;
+  font-family: 'Courier New', monospace; font-size: 11px; font-weight: bold;
+  color: #ccc; background: #111827;
+  transition: border-color 0.1s, color 0.1s;
+}
+.mat-btn:hover { color: #fff; }
+.mat-btn.active { border-color: #fff; color: #fff; }
+.swatch { width: 12px; height: 12px; border-radius: 2px; flex-shrink: 0; }
+.sep { width: 1px; height: 22px; background: #2a2a3a; }
+.ctrl-btn {
+  padding: 4px 10px; border-radius: 5px;
+  border: 1px solid #2a2a3a; background: #111827;
+  color: #888; cursor: pointer;
+  font-family: 'Courier New', monospace; font-size: 11px;
+}
+.ctrl-btn:hover { border-color: #555; color: #ccc; }
+.ctrl-btn.on { border-color: #e94560; color: #e94560; }
+#brush-wrap { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+#brush-wrap label { color: #555; font-size: 10px; }
+#brush-size { width: 70px; accent-color: #e94560; }
+#hint { color: #333; font-size: 10px; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="topbar">
+    <div id="gametitle">🎉 Ola's konfirmasjons-spill</div>
+    <div id="timedisp"></div>
+  </div>
+  <canvas id="sim"></canvas>
+  <div id="ui"></div>
+  <div id="hint">Venstreklikk/dra = tegn &nbsp;|&nbsp; Høyreklikk = viskelær &nbsp;|&nbsp; Slipp ild på brua eller TNT for kaos</div>
+</div>
+<script>
+'use strict';
+
+// ─── GRID ─────────────────────────────────────────────────────────────────────
+const COLS = 320, ROWS = 180, SCALE = 3;
+const SIZE = COLS * ROWS;
+const grid  = new Uint8Array(SIZE);
+const extra = new Uint8Array(SIZE);   // lifetime / extra
+const moved = new Uint8Array(SIZE);
+
+// ─── MATERIALS ────────────────────────────────────────────────────────────────
+const M = {
+  EMPTY: 0, SAND: 1, VATN: 2, ELD: 3, KRUTT: 4,
+  OLJE: 5, LAVA: 6, IS: 7, TRE: 8, STEIN: 9,
+  ROYKE: 10, TNT: 11, KOL: 12, DAMP: 13, SILD: 14,
+  KABEL: 15,   // suspension cables — static, not flammable
+  BETONG: 16,  // reinforced concrete — resists explosions
+  GLAS: 17,    // glass — shatters into particles
+  RUBBEL:  18,  // falling debris — structural cells that lost support
+  SPREKK:  19,  // cracked concrete — intermediate before collapse
+  ELEC:    20,  // electricity spark — travels along KABEL, detonates TNT
+  SYRE:    21,  // acid — corrodes BETONG, STEIN, TRE
+  FYRV:    22,  // fireworks charge — explodes in colour when touched by fire
+};
+
+// Base RGB colours
+const MCOLOR = [
+  null,
+  [215, 188,  95],  // SAND
+  [ 30, 105, 210],  // VATN
+  [248,  75,  15],  // ELD
+  [ 68,  68,  74],  // KRUTT
+  [ 52,  36,  16],  // OLJE
+  [238,  62,   4],  // LAVA
+  [192, 225, 255],  // IS
+  [108,  65,  30],  // TRE
+  [122, 122, 132],  // STEIN
+  [ 92,  92, 102],  // ROYKE
+  [212,  42,  42],  // TNT
+  [ 32,  32,  36],  // KOL
+  [192, 198, 218],  // DAMP
+  [155, 205, 125],  // SILD
+  [160, 162, 172],  // KABEL
+  [145, 148, 160],  // BETONG
+  [190, 220, 240],  // GLAS
+  [138, 125, 108],  // RUBBEL — grå-brun murstein/betongbitar
+  [118, 115, 122],  // SPREKK — sprukke betong, mørkare med sprekklinjer
+  [245, 235,  40],  // ELEC  — gul gnist
+  [ 45, 210,  50],  // SYRE  — giftig grøn
+  [210, 155,  20],  // FYRV  — gyllenbrun fyrverk-ladning
+];
+
+// Per-cell colour variation (pre-computed)
+const CVAR = new Int8Array(SIZE);
+for (let i = 0; i < SIZE; i++) CVAR[i] = ((i * 1664525 + 1013904223) & 0xFF) % 21 - 10;
+
+function isGas(m)        { return m===M.ELD||m===M.ROYKE||m===M.DAMP; }
+function isLiquid(m)     { return m===M.VATN||m===M.OLJE||m===M.LAVA; }
+function isPowder(m)     { return m===M.SAND||m===M.KRUTT||m===M.KOL||m===M.SILD; }
+function isStatic(m)     { return m===M.STEIN||m===M.TRE||m===M.TNT||m===M.IS||m===M.KABEL||m===M.BETONG||m===M.GLAS; }
+function isEmpty(m)      { return m===M.EMPTY||isGas(m); }
+function isFlammable(m)  { return m===M.TRE||m===M.KRUTT||m===M.OLJE||m===M.IS||m===M.SILD||m===M.GLAS; }
+// Celler som kan falle ved tap av støtte
+function isStructural(m) { return m===M.BETONG||m===M.TRE||m===M.KABEL||m===M.GLAS||m===M.TNT; }
+// SPREKK er ikkje lenger load-bearing — behandlast separat
+function isSprekk(m)     { return m===M.SPREKK; }
+
+const DENSITY = new Uint8Array(24);
+DENSITY[M.OLJE]=2; DENSITY[M.VATN]=4; DENSITY[M.LAVA]=6;
+DENSITY[M.SAND]=8; DENSITY[M.SILD]=6; DENSITY[M.KOL]=7; DENSITY[M.KRUTT]=7;
+DENSITY[M.RUBBEL]=10; DENSITY[M.SYRE]=3;
+
+// ─── ACCESSORS ───────────────────────────────────────────────────────────────
+function idx(x,y)       { return y*COLS+x; }
+function inB(x,y)       { return x>=0&&x<COLS&&y>=0&&y<ROWS; }
+function get(x,y)       { return inB(x,y)?grid[idx(x,y)]:M.STEIN; }
+function getE(x,y)      { return inB(x,y)?extra[idx(x,y)]:0; }
+function set(x,y,m,e)   { if(!inB(x,y))return; const i=idx(x,y); grid[i]=m; extra[i]=e||0; }
+function swap(x1,y1,x2,y2){
+  const i1=idx(x1,y1),i2=idx(x2,y2);
+  const tm=grid[i1],te=extra[i1];
+  grid[i1]=grid[i2];extra[i1]=extra[i2];
+  grid[i2]=tm;extra[i2]=te;
+}
+
+// ─── WORLD STATE ─────────────────────────────────────────────────────────────
+let windStrength = 0;        // -3..3, affects fire/smoke
+let windOn = false;
+let simSpeed = 1;            // 1 | 2 | 4
+let frame = 0;
+let flashTimer = 0;          // eksplosjonsglimt
+let supportCheckTimer = 0;   // kor ofte vi køyrer støtte-sjekken
+let hydraulicTimer = 0;      // kor ofte vi køyrer hydraulisk press-sjekken
+let globalT = 0;             // global tid i sekund (for animasjonar)
+let activeScene = 'naeroey'; // 'naeroey' | 'tom' | 'lava'
+let fyrverkParticles = [];   // fargerike fyrverk-partiklar
+
+// Cars (traffic)
+let cars = [];
+let carsEnabled = true;
+
+// Stick figures
+let peeps = [];
+// Splash particles (visual only)
+let splashes = [];
+// Shockwave rings
+let shockwaves = [];
+
+// ─── STRUCTURAL COLLAPSE ──────────────────────────────────────────────────────
+// BFS frå botnraden og kantane → finn alle forankra (grounded) strukturceller.
+// Strukturceller som ikkje er nådd → vert RUBBEL og fell.
+function checkSupport() {
+  const grounded = new Uint8Array(SIZE);
+  const queue = [];
+
+  // Seed: alle faste celler ved botnrad eller verdskantar
+  for (let x = 0; x < COLS; x++) {
+    for (let y = 0; y < ROWS; y++) {
+      const i = idx(x, y);
+      const m = grid[i];
+      const onEdge = (x === 0 || x === COLS-1 || y === ROWS-1);
+      if (onEdge && (m === M.STEIN || isStructural(m))) {
+        grounded[i] = 1; queue.push(i);
+      }
+    }
+  }
+  // STEIN er alltid grounded uansett posisjon (det er terreng)
+  for (let i = 0; i < SIZE; i++) {
+    if (grid[i] === M.STEIN && !grounded[i]) { grounded[i] = 1; queue.push(i); }
+  }
+
+  // BFS gjennom naboar som er STEIN eller strukturelle
+  let qi = 0;
+  while (qi < queue.length) {
+    const ci = queue[qi++];
+    const cx = ci % COLS, cy = (ci / COLS) | 0;
+    for (const [dx, dy] of [[0,1],[0,-1],[1,0],[-1,0]]) {
+      const nx = cx+dx, ny = cy+dy;
+      if (!inB(nx, ny)) continue;
+      const ni = idx(nx, ny);
+      if (grounded[ni]) continue;
+      const nm = grid[ni];
+      if (nm === M.STEIN || isStructural(nm)) {
+        grounded[ni] = 1; queue.push(ni);
+      }
+    }
+  }
+
+  // Konverter uforankra strukturceller:
+  // BETONG → SPREKK (sprekker opp visuelt, fell seinare)
+  // TRE / KABEL → RUBBEL (fell med ein gong)
+  // TNT → eksplosjon
+  let collapsed = false;
+  for (let i = 0; i < SIZE; i++) {
+    const m = grid[i];
+    if (!isStructural(m) || grounded[i]) continue;
+    collapsed = true;
+    if (m === M.TNT) {
+      const x = i % COLS, y = (i / COLS) | 0;
+      queueExplosion(x, y, 22); grid[i] = M.EMPTY;
+    } else if (m === M.BETONG || m === M.GLAS) {
+      grid[i] = M.SPREKK;
+      extra[i] = 40 + (Math.random() * 20 | 0); // 40-60 frames før fall
+    } else {
+      grid[i] = M.RUBBEL; extra[i] = 0;
+    }
+  }
+  if (collapsed) flashTimer = Math.max(flashTimer, 0.25);
+}
+
+// SPREKK — sprukne betongceller som ventar på å falle
+function updateSprekk(x, y) {
+  const i = idx(x, y);
+  extra[i] = Math.max(0, extra[i] - 1);
+  if (extra[i] === 0) {
+    // Fell no — blir RUBBEL
+    grid[i] = M.RUBBEL; return;
+  }
+  // Sprekkdanning spreier seg sakte til naboar (BETONG ved sida)
+  if (extra[i] % 8 === 0 && Math.random() < 0.15) {
+    const dirs = [[0,1],[1,0],[-1,0],[0,-1]];
+    for (const [dx, dy] of dirs) {
+      if (get(x+dx, y+dy) === M.BETONG) {
+        set(x+dx, y+dy, M.SPREKK, extra[i] + (Math.random()*10|0));
+        break;
+      }
+    }
+  }
+}
+
+// HYDRAULISK PRESS — vatn under trykk sprekker opp BETONG
+function hydraulicPressureCheck() {
+  for (let x = 0; x < COLS; x++) {
+    let waterCol = 0;
+    for (let y = 0; y < ROWS; y++) {
+      const m = get(x, y);
+      if (m === M.VATN || m === M.OLJE) {
+        waterCol++;
+      } else {
+        if (waterCol > 20) {
+          const pressure = (waterCol - 20) * 0.006;
+          if (m === M.BETONG && Math.random() < pressure) {
+            set(x, y, M.SPREKK, 35 + Math.random()*25|0);
+          }
+          for (const dx of [-1, 1]) {
+            if (get(x+dx, y) === M.BETONG && Math.random() < pressure * 0.5) {
+              set(x+dx, y, M.SPREKK, 35 + Math.random()*25|0);
+            }
+          }
+        }
+        waterCol = 0;
+      }
+    }
+  }
+}
+
+// RUBBEL — fell som tung pulver, lagar plask i vatn
+function updateRubbel(x, y) {
+  const below = get(x, y+1);
+  // Fall rett ned
+  if (below === M.EMPTY || isGas(below) || isLiquid(below)) {
+    if ((below === M.VATN || below === M.OLJE) && Math.random() < 0.04 && splashes.length < 30)
+      spawnTinyPlask(x, y+1);
+    swap(x, y, x, y+1); moved[idx(x,y+1)] = 1; return;
+  }
+  // Fall diagonalt
+  const d = Math.random() < 0.5 ? 1 : -1;
+  for (const dd of [d, -d]) {
+    const bl = get(x+dd, y+1);
+    if (bl === M.EMPTY || isGas(bl) || isLiquid(bl)) {
+      if ((bl === M.VATN || bl === M.OLJE) && Math.random() < 0.04 && splashes.length < 30)
+        spawnTinyPlask(x+dd, y+1);
+      swap(x, y, x+dd, y+1); moved[idx(x+dd,y+1)] = 1; return;
+    }
+  }
+  // Ligg stille — kan ta fyr
+  for (const [dx, dy] of NEIGH4) {
+    const nm = get(x+dx, y+dy);
+    if ((nm === M.ELD || nm === M.LAVA) && Math.random() < 0.001) {
+      set(x, y, M.ELD, 60); return;
+    }
+  }
+}
+
+// ─── EXPLOSION / SHOCKWAVE ────────────────────────────────────────────────────
+let explosionQueue = [];
+
+function queueExplosion(x,y,r){ explosionQueue.push([x,y,r]); }
+
+function doExplosion(cx,cy,r) {
+  // Eksplosjonsglimt — større radius = sterkare glimt
+  flashTimer = Math.max(flashTimer, r / 22 * 0.6);
+  // Shockwave ring
+  shockwaves.push({x:cx,y:cy,r:0,maxR:r*2.5,life:1});
+
+  for(let dy=-r;dy<=r;dy++){
+    for(let dx=-r;dx<=r;dx++){
+      const d=Math.sqrt(dx*dx+dy*dy);
+      if(d>r)continue;
+      const nx=cx+dx,ny=cy+dy;
+      if(!inB(nx,ny))continue;
+      const m=get(nx,ny);
+      if(m===M.BETONG && Math.random()<0.7) continue; // betong resists
+      if(m===M.STEIN   && Math.random()<0.5) continue;
+      if(m===M.KABEL   && Math.random()<0.4) continue;
+      const chance=1-d/r;
+      if(Math.random()<chance*0.88){
+        if(m===M.TNT){ queueExplosion(nx,ny,22); set(nx,ny,M.EMPTY); }
+        else if(m===M.GLAS){ set(nx,ny,M.EMPTY); spawnGlasShards(nx,ny); }
+        else if(m!==M.EMPTY) set(nx,ny,M.EMPTY);
+      }
+      if(d<r*0.6&&Math.random()<0.3)
+        set(nx,ny,M.ELD,50+Math.random()*80|0);
+
+      // Push loose material outward (shockwave physics)
+      if(m===M.SAND||m===M.KRUTT||m===M.KOL){
+        const tx=nx+Math.sign(dx)*3, ty=ny+Math.sign(dy)*2;
+        if(inB(tx,ty)&&get(tx,ty)===M.EMPTY){
+          swap(nx,ny,tx,ty); moved[idx(tx,ty)]=1;
+        }
+      }
+    }
+  }
+
+  // Water splash if near water level
+  if(cy>100) spawnSplash(cx,cy);
+}
+
+function spawnSplash(x,y){
+  if(splashes.length>60)return;
+  for(let i=0;i<8;i++){
+    const a=Math.random()*Math.PI*2;
+    splashes.push({x,y,vx:Math.cos(a)*(1+Math.random()*4),vy:Math.sin(a)*(1+Math.random()*4)-2,life:1});
+  }
+}
+function spawnTinyPlask(x,y){
+  for(let i=0;i<3;i++){
+    const a=-Math.PI*0.8+Math.random()*Math.PI*0.6;
+    splashes.push({x,y,vx:Math.cos(a)*(0.5+Math.random()*2),vy:Math.sin(a)*(0.5+Math.random()*2)-1,life:0.6});
+  }
+}
+
+function spawnGlasShards(x,y){
+  for(let i=0;i<4;i++){
+    const nx=x+(Math.random()*6-3)|0, ny=y+(Math.random()*6-3)|0;
+    if(inB(nx,ny)&&get(nx,ny)===M.EMPTY) set(nx,ny,M.KOL);
+  }
+}
+
+// ─── PHYSICS UPDATE ───────────────────────────────────────────────────────────
+function update(){
+  frame++;
+  moved.fill(0);
+  explosionQueue=[];
+
+  const lr=(frame&1)===0;
+  for(let y=ROWS-1;y>=0;y--){
+    const x0=lr?0:COLS-1, dx2=lr?1:-1;
+    for(let xi=0;xi<COLS;xi++){
+      const x=x0+xi*dx2;
+      const i=idx(x,y);
+      if(moved[i])continue;
+      const m=grid[i];
+      if(m===M.EMPTY||m===M.STEIN||m===M.KABEL||m===M.BETONG)continue;
+      cellUpdate(x,y,m);
+    }
+  }
+
+  // Deferred explosions (chain reactions up to 3 waves)
+  for(let wave=0;wave<3;wave++){
+    if(!explosionQueue.length)break;
+    const q=explosionQueue.splice(0);
+    for(const [ex,ey,er] of q) doExplosion(ex,ey,er);
+  }
+
+  // Wind effect on smoke/fire
+  if(windOn&&frame%3===0){
+    const wd=windStrength>0?1:-1;
+    for(let y=0;y<ROWS;y++)
+      for(let x=lr?0:COLS-1;x>=0&&x<COLS;x+=lr?1:-1){
+        const m=get(x,y);
+        if((m===M.ROYKE||m===M.ELD||m===M.DAMP)&&get(x+wd,y)===M.EMPTY){
+          if(Math.random()<Math.abs(windStrength)*0.08)
+            { swap(x,y,x+wd,y); moved[idx(x+wd,y)]=1; }
+        }
+      }
+  }
+
+  // Update cars + peeps + fyrwerk
+  updateCars();
+  updatePeeps();
+  updateFyrverkParticles(1/60);
+
+  // Støtte-sjekk kvar 45. bilete — utløyser kollaps
+  supportCheckTimer++;
+  if (supportCheckTimer >= 45) { supportCheckTimer = 0; checkSupport(); }
+
+  // Hydraulisk press kvar 20. bilete
+  hydraulicTimer++;
+  if (hydraulicTimer >= 20) { hydraulicTimer = 0; hydraulicPressureCheck(); }
+
+  // Decay shockwaves + splashes
+  for(let i=shockwaves.length-1;i>=0;i--){
+    const s=shockwaves[i];
+    s.r+=4; s.life-=0.06;
+    if(s.life<=0||s.r>s.maxR)shockwaves.splice(i,1);
+  }
+  for(let i=splashes.length-1;i>=0;i--){
+    const s=splashes[i];
+    s.x+=s.vx; s.y+=s.vy; s.vy+=0.15; s.life-=0.05;
+    if(s.life<=0)splashes.splice(i,1);
+  }
+}
+
+function cellUpdate(x,y,m){
+  switch(m){
+    case M.RUBBEL:  updateRubbel(x,y);  break;
+    case M.SPREKK:  updateSprekk(x,y);  break;
+    case M.ELEC:    updateElec(x,y);    break;
+    case M.SYRE:    updateSyre(x,y);    break;
+    case M.FYRV:    updateFyrv(x,y);    break;
+    case M.SAND:  case M.KOL:   updatePowder(x,y); break;
+    case M.KRUTT: updateKrutt(x,y); break;
+    case M.SILD:  updateSild(x,y); break;
+    case M.VATN:  updateVatn(x,y); break;
+    case M.OLJE:  updateOlje(x,y); break;
+    case M.ELD:   updateEld(x,y); break;
+    case M.LAVA:  updateLava(x,y); break;
+    case M.ROYKE: updateRoyke(x,y); break;
+    case M.DAMP:  updateDamp(x,y); break;
+    case M.IS:    updateIs(x,y); break;
+    case M.TRE:   updateTre(x,y); break;
+    case M.TNT:   updateTNT(x,y); break;
+    case M.GLAS:  updateGlas(x,y); break;
+  }
+}
+
+// POWDER
+function updatePowder(x,y){
+  const below=get(x,y+1);
+  if(isEmpty(below)||(isLiquid(below)&&DENSITY[below]<DENSITY[get(x,y)])){
+    swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;
+  }
+  const d=Math.random()<0.5?1:-1;
+  for(const dd of[d,-d]){
+    const bl=get(x+dd,y+1);
+    if(isEmpty(bl)||(isLiquid(bl)&&DENSITY[bl]<DENSITY[get(x,y)])){
+      swap(x,y,x+dd,y+1);moved[idx(x+dd,y+1)]=1;return;
+    }
+  }
+}
+
+// SILD (herring — floats on water surface)
+function updateSild(x,y){
+  const below=get(x,y+1);
+  if(below===M.EMPTY){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+  if(below===M.VATN){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+  const d=Math.random()<0.5?1:-1;
+  for(const dd of[d,-d]){
+    const bl=get(x+dd,y+1);
+    if(bl===M.EMPTY||bl===M.VATN){swap(x,y,x+dd,y+1);moved[idx(x+dd,y+1)]=1;return;}
+    if(get(x+dd,y)===M.EMPTY){swap(x,y,x+dd,y);moved[idx(x+dd,y)]=1;return;}
+  }
+}
+
+// WATER
+function updateVatn(x,y){
+  if(isEmpty(get(x,y+1))){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+  const dirs=Math.random()<0.5?[1,-1]:[-1,1];
+  for(const d of dirs){
+    if(isEmpty(get(x+d,y))){swap(x,y,x+d,y);moved[idx(x+d,y)]=1;return;}
+    if(isEmpty(get(x+d,y+1))){swap(x,y,x+d,y+1);moved[idx(x+d,y+1)]=1;return;}
+  }
+  for(const [dx,dy] of[[0,1],[1,0],[-1,0]]){
+    if(get(x+dx,y+dy)===M.LAVA){set(x,y,M.DAMP,70);set(x+dx,y+dy,M.STEIN);return;}
+  }
+}
+
+// OIL
+function updateOlje(x,y){
+  if(get(x,y+1)===M.EMPTY){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+  if(get(x,y+1)===M.VATN){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+  const dirs=Math.random()<0.5?[1,-1]:[-1,1];
+  for(const d of dirs){
+    const bl=get(x+d,y+1);
+    if(bl===M.EMPTY||bl===M.VATN){swap(x,y,x+d,y+1);moved[idx(x+d,y+1)]=1;return;}
+    if(get(x+d,y)===M.EMPTY){swap(x,y,x+d,y);moved[idx(x+d,y)]=1;return;}
+  }
+}
+
+// FIRE
+const NEIGH8=[[0,1],[0,-1],[1,0],[-1,0],[1,1],[-1,1],[1,-1],[-1,-1]];
+const NEIGH4=[[0,1],[1,0],[-1,0],[0,-1]];
+
+function updateEld(x,y){
+  const i=idx(x,y);
+  extra[i]=Math.max(0,extra[i]-1);
+  if(extra[i]===0){set(x,y,M.ROYKE,30+Math.random()*40|0);return;}
+
+  for(const[dx,dy]of NEIGH8){
+    const nx=x+dx,ny=y+dy,nm=get(nx,ny);
+    if(nm===M.VATN){set(x,y,M.ROYKE,20);return;}
+    if(isFlammable(nm)&&Math.random()<(nm===M.OLJE?0.06:nm===M.GLAS?0.03:0.025)){
+      set(nx,ny,M.ELD,nm===M.OLJE?200:nm===M.IS?25:nm===M.GLAS?40:90+Math.random()*50|0);
+      moved[idx(nx,ny)]=1;
+    }
+    if(nm===M.KRUTT&&Math.random()<0.2){set(nx,ny,M.ELD,80);moved[idx(nx,ny)]=1;}
+    if(nm===M.TNT&&Math.random()<0.06){queueExplosion(nx,ny,22);set(nx,ny,M.EMPTY);}
+    // FYRV håndteres av updateFyrv via sikring — ikke direkte her
+  }
+
+  // Rise
+  if(Math.random()<0.12){
+    const wy=windOn?windStrength:0;
+    const tx=x+(wy!==0&&Math.random()<0.4?Math.sign(wy):0);
+    const ty=y-1;
+    if(inB(tx,ty)&&get(tx,ty)===M.EMPTY){
+      set(tx,ty,M.ELD,extra[i]);set(x,y,M.ROYKE,15);
+    }
+  }
+}
+
+// LAVA
+function updateLava(x,y){
+  for(const[dx,dy]of NEIGH4){
+    const nm=get(x+dx,y+dy);
+    if(isFlammable(nm)&&Math.random()<0.025)set(x+dx,y+dy,M.ELD,150);
+    if(nm===M.VATN){set(x+dx,y+dy,M.DAMP,60);set(x,y,M.STEIN);return;}
+    if(nm===M.IS)set(x+dx,y+dy,M.VATN);
+  }
+  if(Math.random()<0.35){
+    if(get(x,y+1)===M.EMPTY){swap(x,y,x,y+1);moved[idx(x,y+1)]=1;return;}
+    const d=Math.random()<0.5?1:-1;
+    for(const dd of[d,-d]){
+      if(get(x+dd,y+1)===M.EMPTY){swap(x,y,x+dd,y+1);moved[idx(x+dd,y+1)]=1;return;}
+      if(get(x+dd,y)===M.EMPTY){swap(x,y,x+dd,y);moved[idx(x+dd,y)]=1;return;}
+    }
+  }
+}
+
+// SMOKE
+function updateRoyke(x,y){
+  const i=idx(x,y);
+  extra[i]=Math.max(0,extra[i]-1);
+  if(extra[i]===0){set(x,y,M.EMPTY);return;}
+  const wx=windOn?Math.sign(windStrength):0;
+  if(Math.random()<0.55){
+    const tx=x+wx+(Math.random()<0.3?(Math.random()<0.5?1:-1):0);
+    const ty=y-1;
+    if(inB(tx,ty)&&get(tx,ty)===M.EMPTY){swap(x,y,tx,ty);moved[idx(tx,ty)]=1;}
+  }
+}
+
+// STEAM
+function updateDamp(x,y){
+  const i=idx(x,y);
+  extra[i]=Math.max(0,extra[i]-1);
+  if(extra[i]===0){set(x,y,M.EMPTY);return;}
+  if(Math.random()<0.7&&get(x,y-1)===M.EMPTY){swap(x,y,x,y-1);moved[idx(x,y-1)]=1;}
+}
+
+// GUNPOWDER
+function updateKrutt(x,y){
+  for(const[dx,dy]of NEIGH8){
+    const nm=get(x+dx,y+dy);
+    if(nm===M.ELD||nm===M.LAVA){set(x,y,M.ELD,80);return;}
+  }
+  updatePowder(x,y);
+}
+
+// ICE
+function updateIs(x,y){
+  for(const[dx,dy]of NEIGH4){
+    const nm=get(x+dx,y+dy);
+    if((nm===M.ELD||nm===M.LAVA)&&Math.random()<0.025){set(x,y,M.VATN);return;}
+  }
+}
+
+// WOOD
+function updateTre(x,y){
+  for(const[dx,dy]of NEIGH8){
+    const nm=get(x+dx,y+dy);
+    if((nm===M.ELD||nm===M.LAVA)&&Math.random()<0.002){set(x,y,M.ELD,120);return;}
+  }
+}
+
+// TNT
+function updateTNT(x,y){
+  for(const[dx,dy]of NEIGH4){
+    const nm=get(x+dx,y+dy);
+    if(nm===M.ELD||nm===M.LAVA){queueExplosion(x,y,22);set(x,y,M.EMPTY);return;}
+  }
+}
+
+// ELECTRICITY — reiser langs KABEL, utløyser TNT
+function updateElec(x,y){
+  const i=idx(x,y);
+  extra[i]=Math.max(0,extra[i]-1);
+  if(extra[i]===0){ grid[i]=M.KABEL; return; } // tilbake til kabel
+
+  // Utløys TNT og krutt i nærleiken
+  for(const[dx,dy]of NEIGH8){
+    const nm=get(x+dx,y+dy);
+    if(nm===M.TNT){ queueExplosion(x+dx,y+dy,22); set(x+dx,y+dy,M.EMPTY); }
+    if(nm===M.KRUTT){ set(x+dx,y+dy,M.ELD,80); }
+    if(nm===M.VATN){ set(x,y,M.EMPTY); return; } // kortslutning
+  }
+
+  // Reis langs kabel — vel éin tilfeldig nabo-KABEL
+  const opts=[];
+  for(const[dx,dy]of NEIGH4){
+    if(get(x+dx,y+dy)===M.KABEL) opts.push([x+dx,y+dy]);
+  }
+  if(opts.length){
+    const[nx,ny]=opts[Math.floor(Math.random()*opts.length)];
+    set(nx,ny,M.ELEC,extra[i]);
+    moved[idx(nx,ny)]=1;
+  }
+  // La gnisten brenne ut der den er (kabel visast att)
+  grid[i]=M.KABEL;
+}
+
+// ACID / SYRE — flyt som vatn, étar gjennom faste materiale
+function updateSyre(x,y){
+  // Étar naboar
+  const corrodable=[M.BETONG,M.STEIN,M.TRE,M.KABEL,M.RUBBEL,M.SPREKK,M.TNT,M.IS,M.GLAS];
+  for(const[dx,dy]of NEIGH4){
+    const nm=get(x+dx,y+dy);
+    if(corrodable.includes(nm)&&Math.random()<0.018){
+      set(x+dx,y+dy,M.EMPTY);
+      set(x,y,M.ROYKE,15); // liten røyksky
+      return; // syra vert forbrukt
+    }
+    if(nm===M.ELD||nm===M.LAVA){ set(x,y,M.EMPTY); return; }
+  }
+  // Flyt ned
+  if(get(x,y+1)===M.EMPTY){ swap(x,y,x,y+1); moved[idx(x,y+1)]=1; return; }
+  const dirs=Math.random()<0.5?[1,-1]:[-1,1];
+  for(const d of dirs){
+    if(get(x+d,y+1)===M.EMPTY){ swap(x,y,x+d,y+1); moved[idx(x+d,y+1)]=1; return; }
+    if(get(x+d,y)===M.EMPTY){   swap(x,y,x+d,y);   moved[idx(x+d,y)]=1;   return; }
+  }
+}
+
+// FYRVERKERI — forsinkelsessikring + eksplosjon
+const FYRV_COLORS=['#ff2222','#ff8800','#ffee00','#44ff44','#22aaff','#dd22ff','#ffffff','#ff66aa','#00ffcc'];
+
+function fireFyrverkeri(cx,cy){
+  flashTimer=Math.max(flashTimer,0.4);
+
+  // Plasser korte ELD-celler i grida for å tenne naboer
+  for(const[dx,dy]of[[1,0],[-1,0],[2,0],[-2,0],[3,0],[-3,0],[0,-1]]){
+    const nx=cx+dx, ny=cy+dy;
+    if(inB(nx,ny)&&(get(nx,ny)===M.EMPTY||get(nx,ny)===M.ROYKE))
+      set(nx,ny,M.ELD,12); // kort-levd ild — tenner nabo, brenner ikke lenge
+  }
+
+  // Visuelle partikler — tak på 220 totalt, aldri stopp kjedereaksjon pga partikkeltak
+  if(fyrverkParticles.length>=220) return;
+  const count=Math.min(22, 220-fyrverkParticles.length);
+  for(let i=0;i<count;i++){
+    const ang=Math.random()*Math.PI*2;
+    const spd=(2+Math.random()*5)*SCALE*0.28;
+    const col=FYRV_COLORS[Math.floor(Math.random()*FYRV_COLORS.length)];
+    const life=1.0+Math.random()*0.9;
+    fyrverkParticles.push({
+      x:cx*SCALE, y:cy*SCALE,
+      vx:Math.cos(ang)*spd,
+      vy:Math.sin(ang)*spd-spd*1.2,
+      life, maxLife:life, color:col, trail:[],
+      r:2.5+Math.random()*2.5,
+    });
+  }
+}
+
+function updateFyrv(x,y){
+  const i=idx(x,y);
+
+  if(extra[i]>0){
+    // Sikringen brenner — teller ned
+    extra[i]--;
+    if(extra[i]===0){ fireFyrverkeri(x,y); set(x,y,M.EMPTY); }
+    return;
+  }
+
+  // Se etter ild i nærheten → tenn sikringen med tilfeldig forsinkelse
+  for(const[dx,dy]of NEIGH8){
+    const nm=get(x+dx,y+dy);
+    if(nm===M.ELD||nm===M.LAVA){
+      extra[i]=4+Math.random()*12|0; // 4-15 frames forsinkelse per ladning
+      return;
+    }
+  }
+}
+
+function updateFyrverkParticles(dt){
+  for(let i=fyrverkParticles.length-1;i>=0;i--){
+    const p=fyrverkParticles[i];
+    p.trail.push({x:p.x,y:p.y});
+    if(p.trail.length>3) p.trail.shift();
+    p.x+=p.vx*dt*60;
+    p.y+=p.vy*dt*60;
+    p.vy+=0.08*dt*60; // gravitasjon
+    p.vx*=Math.pow(0.97,dt*60);
+    p.life-=dt;
+    if(p.life<=0) fyrverkParticles.splice(i,1);
+  }
+}
+
+function drawFyrverkParticles(){
+  for(const p of fyrverkParticles){
+    const alpha=Math.min(1,p.life/p.maxLife*1.5);
+    // Trail
+    if(p.trail.length>1){
+      ctx.strokeStyle=p.color;
+      ctx.lineWidth=p.r*0.7;
+      ctx.globalAlpha=alpha*0.4;
+      ctx.beginPath();
+      ctx.moveTo(p.trail[0].x,p.trail[0].y);
+      for(const pt of p.trail) ctx.lineTo(pt.x,pt.y);
+      ctx.stroke();
+    }
+    // Hode
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fill();
+    // Glans-kjerne
+    ctx.fillStyle='#ffffff';
+    ctx.globalAlpha=alpha*0.7;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r*0.4,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+// GLASS — static but shatters in explosions (handled there); just check fire
+function updateGlas(x,y){
+  for(const[dx,dy]of NEIGH4){
+    const nm=get(x+dx,y+dy);
+    if((nm===M.ELD||nm===M.LAVA)&&Math.random()<0.01){
+      set(x,y,M.EMPTY);spawnGlasShards(x,y);return;
+    }
+  }
+}
+
+// ─── CARS ────────────────────────────────────────────────────────────────────
+// Cars are visual entities (not grid-based) that drive over the bridge deck.
+// Bridge deck is at y=62 (world row). Cars sit on top: drawn at y=58.
+function findSurface(x) {
+  // Finn øvste faste overflate ved kolonne x
+  for (let y = 0; y < ROWS - 1; y++) {
+    const m = get(x, y);
+    if (m===M.STEIN||m===M.BETONG||m===M.TRE||m===M.SPREKK||m===M.RUBBEL) return y - 1;
+  }
+  return ROWS - 5;
+}
+
+function isSolidGround(m) {
+  return m===M.STEIN||m===M.BETONG||m===M.TRE||m===M.SPREKK||m===M.RUBBEL||m===M.KOL;
+}
+
+// ─── BILAR ───────────────────────────────────────────────────────────────────
+function spawnCar(dir) {
+  const startX = dir===1 ? 10 : COLS-10;
+  const sy = findSurface(startX);
+  cars.push({
+    x: startX, y: sy,
+    vx: dir*(0.38+Math.random()*0.28), vy: 0,
+    w: 14, h: 6,
+    color: ['#e04040','#40a0e0','#f0c040','#80d060','#c080e0'][Math.floor(Math.random()*5)],
+    onFire: false, fireLife: 0, alive: true,
+  });
+}
+
+function updateCars() {
+  if (!carsEnabled) return;
+  if (frame%220===0 && cars.length<8) spawnCar(1);
+  if (frame%340===0 && cars.length<8) spawnCar(-1);
+
+  for (let i=cars.length-1; i>=0; i--) {
+    const c = cars[i];
+    if (!c.alive) { cars.splice(i,1); continue; }
+
+    c.x += c.vx;
+    const gx = Math.round(c.x), gy = Math.round(c.y);
+
+    // Gravity
+    const belowMat = get(gx, gy+1);
+    if (isSolidGround(belowMat)) {
+      c.vy = 0;
+    } else {
+      c.vy = Math.min(c.vy+0.25, 4);
+      c.y += c.vy;
+    }
+
+    // Sink in water
+    if (get(gx, gy)===M.VATN||get(gx, gy)===M.SYRE) {
+      for(let dx=-c.w/2|0; dx<c.w/2; dx++)
+        for(let dy=-c.h; dy<0; dy++)
+          if(inB(gx+dx,gy+dy)&&get(gx+dx,gy+dy)===M.EMPTY)
+            set(gx+dx,gy+dy,c.onFire?M.ELD:M.SAND,c.onFire?40:0);
+      c.alive=false; continue;
+    }
+
+    // Fire check
+    if (!c.onFire) {
+      for (const[dx,dy]of NEIGH8)
+        if(get(gx+dx,gy+dy)===M.ELD||get(gx+dx,gy+dy)===M.LAVA)
+          { c.onFire=true; c.fireLife=100; break; }
+    } else {
+      c.fireLife--;
+      if(Math.random()<0.012) set(gx, Math.round(c.y)+1, M.ELD, 70);
+      if(c.fireLife<=0){
+        for(let dx=-c.w/2|0;dx<c.w/2;dx++) set((gx+dx),gy,M.KOL);
+        c.alive=false; continue;
+      }
+    }
+
+    if (c.x<3||c.x>COLS-3) c.alive=false;
+    c.y = Math.min(ROWS-3, c.y);
+  }
+}
+
+// ─── STICKFIGURAR ─────────────────────────────────────────────────────────────
+function spawnPeep(x) {
+  const sy = findSurface(x);
+  peeps.push({
+    x, y: sy,
+    vx: Math.random()<0.5 ? 0.55 : -0.55,
+    vy: 0,
+    alive: true,
+    onFire: false, fireLife: 0,
+    panic: false, panicTimer: 0,
+    walkCycle: Math.random()*Math.PI*2,
+  });
+}
+
+function updatePeeps() {
+  if (frame%280===0 && peeps.length<6) spawnPeep(60+Math.random()*200|0);
+
+  for (let i=peeps.length-1; i>=0; i--) {
+    const p = peeps[i];
+    if (!p.alive) { peeps.splice(i,1); continue; }
+
+    p.walkCycle += 0.18;
+
+    // Gravity
+    const gx=Math.round(p.x), gy=Math.round(p.y);
+    const below = get(gx, gy+1);
+    if (isSolidGround(below)) {
+      p.vy = 0;
+    } else {
+      p.vy = Math.min(p.vy+0.2, 5);
+    }
+    p.x += p.vx;
+    p.y += p.vy;
+
+    // Panic: run faster and randomly change direction
+    if (p.panic) {
+      p.panicTimer--;
+      if (p.panicTimer<=0) { p.panic=false; }
+      if (Math.random()<0.04) p.vx *= -1;
+      p.vx = Math.sign(p.vx)*1.4;
+    }
+
+    // Fire detection → panic
+    for (const[dx,dy]of NEIGH8) {
+      const nm=get(gx+dx, gy+dy);
+      if(nm===M.ELD||nm===M.LAVA||nm===M.SYRE) {
+        p.panic=true; p.panicTimer=120;
+        if(nm===M.ELD||nm===M.LAVA) { p.onFire=true; p.fireLife=80; }
+        break;
+      }
+    }
+
+    // Burning
+    if (p.onFire) {
+      p.fireLife--;
+      if(p.fireLife<=0) { p.alive=false; set(gx,gy,M.KOL); continue; }
+    }
+
+    // Drown
+    if(get(gx,gy)===M.VATN||get(gx,gy)===M.SYRE) { p.alive=false; continue; }
+
+    // Bounce at world edges
+    if (p.x<5||p.x>COLS-5) p.vx*=-1;
+    p.x=Math.max(3,Math.min(COLS-3,p.x));
+    p.y=Math.min(ROWS-2,p.y);
+  }
+}
+
+function drawPeeps() {
+  for (const p of peeps) {
+    const sx=p.x*SCALE, sy=p.y*SCALE;
+    const col = p.onFire ? `hsl(${30+Math.random()*30},100%,55%)` : '#ffffff';
+    ctx.strokeStyle=col; ctx.lineWidth=1.5; ctx.lineCap='round';
+    const leg=Math.sin(p.walkCycle)*5*SCALE*(p.panic?1.6:1);
+    const arm=p.panic?Math.sin(p.walkCycle*1.5)*8*SCALE:4*SCALE;
+    // Hovud (rektangel — unngår dyr arc())
+    ctx.strokeRect(sx-2*SCALE, sy-13*SCALE, 4*SCALE, 4*SCALE);
+    // Kropp
+    ctx.beginPath(); ctx.moveTo(sx,sy-7*SCALE); ctx.lineTo(sx,sy-1*SCALE); ctx.stroke();
+    // Armar
+    ctx.beginPath();
+    ctx.moveTo(sx,sy-5*SCALE); ctx.lineTo(sx-arm,sy-5*SCALE+Math.sin(p.walkCycle)*3*SCALE);
+    ctx.moveTo(sx,sy-5*SCALE); ctx.lineTo(sx+arm,sy-5*SCALE-Math.sin(p.walkCycle)*3*SCALE);
+    ctx.stroke();
+    // Bein
+    ctx.beginPath();
+    ctx.moveTo(sx,sy-1*SCALE); ctx.lineTo(sx-leg,sy+5*SCALE);
+    ctx.moveTo(sx,sy-1*SCALE); ctx.lineTo(sx+leg,sy+5*SCALE);
+    ctx.stroke();
+  }
+}
+
+// ─── SCENE BUILDER ────────────────────────────────────────────────────────────
+function fill(x1,y1,x2,y2,m){
+  for(let y=y1;y<=y2;y++) for(let x=x1;x<=x2;x++) set(x,y,m);
+}
+
+// Catenary cable: y = a*cosh((x-x0)/a) + offset
+function drawCable(x1,y1,x2,y2,sag){
+  const steps=Math.abs(x2-x1);
+  for(let i=0;i<=steps;i++){
+    const t=i/steps;
+    const x=Math.round(x1+t*(x2-x1));
+    // Catenary approximated by parabola for simplicity
+    const cy=Math.round(y1+t*(y2-y1)+sag*4*t*(1-t));
+    if(inB(x,cy)) set(x,cy,M.KABEL);
+    // Make cable 2px thick
+    if(inB(x,cy+1)) set(x,cy+1,M.KABEL);
+  }
+}
+
+function buildNaeroeysundbrua(){
+  grid.fill(0); extra.fill(0);
+  cars=[]; carsEnabled=true; peeps=[];
+  shockwaves=[];splashes=[];fyrverkParticles=[];
+  activeScene='naeroey';
+
+  // ── Sky is empty ──
+
+  // ── Land masses ──
+  fill(0,  57, 51, ROWS-1, M.STEIN);     // vest — opp til vegbane-nivå
+  fill(269,57, COLS-1, ROWS-1, M.STEIN); // aust — opp til vegbane-nivå
+  // Shore texture (sand) ved vassline
+  fill(44,110,54,118,M.SAND);
+  fill(266,110,276,118,M.SAND);
+
+  // ── Nærøysundet ──
+  fill(49,110,271,ROWS-1,M.VATN);
+
+  // ── Bridge deck (BETONG) ──
+  // Main deck beam
+  fill(49,62,271,70,M.BETONG);
+  // Road surface (TRE planks on top)
+  fill(50,57,270,62,M.TRE);
+
+  // ── Pylons (two tall towers) ──
+  // Pylon 1 at x=108-120 (vest side)
+  fill(108,20,120,70,M.BETONG);   // tower above deck
+  fill(112,70,116,130,M.BETONG);  // tower below deck into water
+  // Cross beam on pylon 1
+  fill(102,38,126,42,M.BETONG);
+  // Pylon 2 at x=200-212 (aust side)
+  fill(200,20,212,70,M.BETONG);
+  fill(204,70,208,130,M.BETONG);
+  // Cross beam on pylon 2
+  fill(194,38,218,42,M.BETONG);
+
+  // ── Main suspension cables ──
+  // Left back-stay (pylon1 top → land left)
+  drawCable(114,20,50,45,6);
+  // Main span cable (pylon1 top → pylon2 top, big sag)
+  drawCable(114,20,206,20,28);
+  // Right back-stay (pylon2 top → land right)
+  drawCable(206,20,270,45,6);
+
+  // ── Hanger cables (vertical from main cable to deck) ──
+  // These are thin verticals — we pre-compute main cable y at each x
+  for(let gx=50;gx<=270;gx+=8){
+    // Main cable y at this x (parabola between pylon tops)
+    let cableY;
+    if(gx<=114){
+      const t=(gx-50)/(114-50);
+      cableY=Math.round(45+t*(20-45)+6*4*t*(1-t)); // left backstay approx
+    } else if(gx<=206){
+      const t=(gx-114)/(206-114);
+      cableY=Math.round(20+28*4*t*(1-t));           // main span
+    } else {
+      const t=(gx-206)/(270-206);
+      cableY=Math.round(20+t*(45-20)+6*4*t*(1-t)); // right backstay
+    }
+    // Draw hanger from cable down to deck
+    for(let gy=cableY;gy<=57;gy++) set(gx,gy,M.KABEL);
+  }
+
+  // ── Guardrails (TRE) ──
+  fill(50,54,53,57,M.TRE);
+  fill(267,54,270,57,M.TRE);
+  for(let x=55;x<268;x+=10){
+    fill(x,54,x+1,57,M.TRE);
+  }
+
+  // ── TNT charges on pylon bases (ready to blow) ──
+  fill(105,122,123,132,M.TNT);
+  fill(197,122,215,132,M.TNT);
+  // Krutt fuse
+  fill(96,127,106,129,M.KRUTT);
+  fill(215,127,224,129,M.KRUTT);
+
+  // ── Trollfjord (Hurtigruta) ──
+  // cy=112 → skrogbotn på rad 111, vatnet startar på rad 110 → ligg på overflaten
+  // cx=244 → kjem til høgre for brufestet (x 200-212) utan overlapp
+  buildTrollfjord(244,112);
+
+  // ── Sild i vannet ──
+  for(let i=0;i<100;i++)
+    set(55+Math.random()*200|0, 120+Math.random()*40|0, M.SILD);
+
+  // ── Initial cars ──
+  spawnCar(1); spawnCar(-1);
+}
+
+function buildTrollfjord(cx,cy){
+  // Trollfjord: long white hull, red stripe, funnel, superstructure
+  const W=55, H=18;
+  const x0=cx-W/2|0, y0=cy-H|0;
+
+  // Hull (BETONG — white-ish, strong)
+  fill(x0,    y0+8,  x0+W-1, y0+H-1, M.BETONG);
+  // Red stripe
+  fill(x0,    y0+7,  x0+W-1, y0+8,   M.TNT);   // repurpose TNT red; won't explode unless lit
+  // Actually use KRUTT for the red color but it's dark... let's use TRE for now and rely on colour var
+  // Superstructure (white — use IS for colour)
+  fill(x0+8,  y0+2,  x0+W-8, y0+7,   M.IS);
+  // Bridge wings
+  fill(x0+4,  y0+4,  x0+8,   y0+7,   M.IS);
+  fill(x0+W-9,y0+4,  x0+W-5, y0+7,   M.IS);
+  // Funnel 1
+  fill(x0+16, y0-4,  x0+20,  y0+2,   M.STEIN);
+  // Funnel 2
+  fill(x0+24, y0-4,  x0+28,  y0+2,   M.STEIN);
+  // Smoke from funnels
+  for(let s=0;s<12;s++){
+    const sx=x0+16+Math.random()*14|0;
+    const sy=y0-5-Math.random()*8|0;
+    if(inB(sx,sy)) set(sx,sy,M.ROYKE,60+Math.random()*60|0);
+  }
+  // Olje i maskinrommet (midtre del)
+  fill(x0+10, y0+9, x0+W-10, y0+H-3, M.OLJE);
+  // Windows (GLAS — small dots)
+  for(let wx=x0+10;wx<x0+W-10;wx+=5)
+    set(wx,y0+3,M.GLAS);
+}
+
+function buildTomScene(){
+  grid.fill(0);extra.fill(0);
+  cars=[];peeps=[];shockwaves=[];splashes=[];fyrverkParticles=[];
+  carsEnabled=false;
+  activeScene='tom';
+
+  // Bakke — ingen vann
+  fill(0, 150, COLS-1, ROWS-1, M.STEIN);
+  fill(0, 148, COLS-1, 150, M.SAND);
+
+  // Tette fyrverkeriladninger — gap på ~3 px mellom hver, sikrer kjedereaksjon
+  // Ladning er 8px bred, gap 3px → pitch 11px → ~28 ladninger over hele bredden
+  for(let fx = 8; fx < COLS-8; fx += 11){
+    fill(fx-4, 140, fx+4, 148, M.FYRV);
+  }
+  // Ekstra høye midtladninger for visuell effekt
+  fill(148, 135, 172, 148, M.FYRV);
+}
+
+function buildLavaRegn(){
+  buildNaeroeysundbrua();
+  activeScene='lava';
+  for(let x=60;x<260;x+=15) set(x,1,M.LAVA);
+}
+
+// ─── RENDERING ────────────────────────────────────────────────────────────────
+const canvas=document.getElementById('sim');
+canvas.width=COLS*SCALE; canvas.height=ROWS*SCALE;
+const ctx=canvas.getContext('2d');
+const imgData=ctx.createImageData(COLS*SCALE,ROWS*SCALE);
+const pix=imgData.data;
+
+// Offscreen canvas for heat distortion — sim blir teikna hit, så kopiast til hovudcanvas
+const offC=document.createElement('canvas');
+offC.width=COLS*SCALE; offC.height=ROWS*SCALE;
+const offCtx=offC.getContext('2d');
+// Gjenbrukar same imgData (putImageData til offC, drawImage til ctx med distorsjon)
+
+// Forhåndsutrekna varme-rader for kvart bilete
+const heatRow=new Float32Array(ROWS);
+
+// Sky gradient per row (evening look matching the photo)
+const SKY=[];
+for(let y=0;y<ROWS;y++){
+  const t=y/ROWS;
+  SKY.push([
+    Math.round(18+t*25),   // R: deep blue → slightly warmer
+    Math.round(22+t*40),   // G
+    Math.round(55+t*65),   // B: night blue
+  ]);
+}
+
+function render(){
+  // Draw grid
+  for(let y=0;y<ROWS;y++){
+    const sky=SKY[y];
+    for(let x=0;x<COLS;x++){
+      const i=idx(x,y);
+      const m=grid[i];
+      let r,g,b;
+
+      if(m===M.EMPTY){
+        [r,g,b]=sky;
+      } else {
+        const base=MCOLOR[m];
+        if(!base){[r,g,b]=sky;}
+        else {
+          const v=CVAR[i];
+          if(m===M.ELD){
+            const fl=(Math.random()*30|0)-15;
+            r=Math.min(255,base[0]+fl+15); g=Math.max(0,base[1]+fl-25); b=base[2];
+          } else if(m===M.LAVA){
+            const fl=(Math.random()*35|0)-17;
+            r=Math.min(255,base[0]+fl); g=Math.max(0,base[1]+fl); b=base[2];
+          } else if(m===M.VATN){
+            // Slight shimmer
+            const sh=(frame%40<20)?3:-3;
+            r=base[0]+v; g=base[1]+v+sh; b=Math.min(255,base[2]+v+6);
+          } else if(m===M.KABEL){
+            r=base[0]+v*0.5; g=base[1]+v*0.5; b=base[2]+v*0.5;
+          } else if(m===M.ELEC){
+            // Knallgul glimt med kvit kjerne
+            const fl=Math.random()<0.5?30:-10;
+            r=Math.min(255,245+fl); g=Math.min(255,235+fl); b=Math.max(0,40+fl);
+          } else if(m===M.SYRE){
+            // Pulsande giftig grøn
+            const pulse=(Math.sin(globalT*8+x*0.3+y*0.3)*12)|0;
+            r=Math.max(0,45+pulse); g=Math.min(255,210+pulse); b=Math.max(0,50+pulse);
+          } else if(m===M.SPREKK){
+            // Svarte sprekklinjer der CVAR er lågast (ca 17% av cellene)
+            if(CVAR[i]<-6){ r=16;g=16;b=18; }
+            else{ const sv=CVAR[i]*2.5|0; r=Math.min(255,Math.max(0,base[0]+sv)); g=Math.min(255,Math.max(0,base[1]+sv)); b=Math.min(255,Math.max(0,base[2]+sv)); }
+          } else {
+            r=Math.min(255,Math.max(0,base[0]+v));
+            g=Math.min(255,Math.max(0,base[1]+v));
+            b=Math.min(255,Math.max(0,base[2]+v));
+          }
+        }
+      }
+      r=r|0; g=g|0; b=b|0;
+
+      // Write SCALE×SCALE block
+      for(let sy=0;sy<SCALE;sy++){
+        const row=((y*SCALE+sy)*COLS*SCALE+x*SCALE)*4;
+        for(let sx=0;sx<SCALE;sx++){
+          const pi=row+sx*4;
+          pix[pi]=r;pix[pi+1]=g;pix[pi+2]=b;pix[pi+3]=255;
+        }
+      }
+    }
+  }
+  // ── Varmedistorsjon — bygg heatRow berre kvar 3. bilete ──
+  if(frame%3===0){
+    heatRow.fill(0);
+    for(let y=0;y<ROWS;y++){
+      for(let x=0;x<COLS;x+=4){ // scan kvar 4. kolonne
+        const m=grid[idx(x,y)];
+        if(m===M.ELD||m===M.LAVA){
+          const str=m===M.LAVA?1.0:extra[idx(x,y)]/120;
+          for(let hy=Math.max(0,y-10);hy<=y;hy++)
+            heatRow[hy]=Math.max(heatRow[hy], str*(1-(y-hy)/10));
+        }
+      }
+    }
+  }
+
+  // Teikn til offscreen canvas, så kopier i strips med bølgjeoffset
+  offCtx.putImageData(imgData,0,0);
+  const STRIP=5; // px per strip — færre drawImage-kall
+  for(let sy=0;sy<ROWS*SCALE;sy+=STRIP){
+    const gy=(sy/SCALE)|0;
+    const heat=heatRow[Math.min(gy,ROWS-1)];
+    if(heat<0.02){
+      ctx.drawImage(offC, 0,sy,COLS*SCALE,STRIP, 0,sy,COLS*SCALE,STRIP);
+    } else {
+      const xOff=Math.sin(sy*0.45+globalT*7)*heat*3.5|0;
+      ctx.drawImage(offC, 0,sy,COLS*SCALE,STRIP, xOff,sy,COLS*SCALE,STRIP);
+      // Fyll kanten som blei ståande tom
+      if(xOff>0) ctx.drawImage(offC, COLS*SCALE-xOff,sy,xOff,STRIP, 0,sy,xOff,STRIP);
+      if(xOff<0) ctx.drawImage(offC, 0,sy,-xOff,STRIP, COLS*SCALE+xOff,sy,-xOff,STRIP);
+    }
+  }
+
+  // Eksplosjonsglimt
+  if (flashTimer > 0) {
+    ctx.fillStyle = `rgba(255,220,140,${Math.min(flashTimer, 1) * 0.75})`;
+    ctx.fillRect(0, 0, COLS*SCALE, ROWS*SCALE);
+    flashTimer = Math.max(0, flashTimer - 0.035);
+  }
+
+  // Draw cars (canvas 2D on top)
+  for(const c of cars){
+    const sx=c.x*SCALE, sy=(c.y-c.h)*SCALE;
+    ctx.fillStyle=c.onFire?'#ff6600':c.color;
+    ctx.fillRect(sx-c.w/2*SCALE, sy, c.w*SCALE, c.h*SCALE);
+    // Windshield
+    ctx.fillStyle='rgba(180,220,255,0.7)';
+    ctx.fillRect(sx+(c.vx>0?c.w*0.35:c.w*-0.5)*SCALE, sy+SCALE, c.w*0.3*SCALE, c.h*0.45*SCALE);
+    // Wheels
+    ctx.fillStyle='#111';
+    ctx.fillRect(sx-(c.w*0.35)*SCALE, sy+c.h*SCALE-SCALE*1.5, SCALE*2.5, SCALE*2);
+    ctx.fillRect(sx+(c.w*0.15)*SCALE, sy+c.h*SCALE-SCALE*1.5, SCALE*2.5, SCALE*2);
+    // Fire on car
+    if(c.onFire){
+      ctx.fillStyle=`rgba(255,${60+Math.random()*80|0},0,0.8)`;
+      ctx.fillRect(sx-c.w*0.3*SCALE, sy-SCALE*3, c.w*0.6*SCALE, SCALE*4);
+    }
+  }
+
+  // Konfirmasjonstekst — berre i tom scene
+  // Sim-canvas er COLS*SCALE × ROWS*SCALE = 960×540
+  if (activeScene === 'tom') {
+    const SH = ROWS * SCALE; // 540
+    const SW = COLS * SCALE; // 960
+    const pulse = 0.78 + 0.22 * Math.sin(globalT * 2.5);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Mørk glødande bakgrunn bak teksten
+    ctx.fillStyle = 'rgba(0,0,30,0.55)';
+    ctx.fillRect(SW*0.05, SH*0.32, SW*0.9, 95);
+
+    // Hovudtekst
+    ctx.font = 'bold 28px Arial, sans-serif';
+    ctx.shadowColor = '#ffdd00';
+    ctx.shadowBlur = 20 * pulse;
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText('🎉 Gratulerer med dagen, Ola! 🎉', SW/2, SH*0.38);
+
+    // Undertekst
+    ctx.font = '15px Arial, sans-serif';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = '#aaffaa';
+    ctx.fillText('Sett fyr på fyrverkeriet nedenfor! 🔥', SW/2, SH*0.38 + 34);
+
+    // Pulsande stjernerekkje
+    ctx.font = '16px Arial';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = `rgba(255,255,80,${0.5 + 0.5*pulse})`;
+    ctx.fillText('★  ★  ★  ★  ★  ★  ★  ★  ★  ★', SW/2, SH*0.38 + 62);
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // Fyrverkeri-partiklar
+  drawFyrverkParticles();
+
+  // Stickfigurar
+  drawPeeps();
+
+  // Shockwave rings
+  for(const s of shockwaves){
+    ctx.strokeStyle=`rgba(255,200,100,${s.life*0.6})`;
+    ctx.lineWidth=3;
+    ctx.beginPath();
+    ctx.arc(s.x*SCALE,s.y*SCALE,s.r*SCALE,0,Math.PI*2);
+    ctx.stroke();
+  }
+
+  // Splash particles
+  ctx.fillStyle='rgba(120,180,255,0.7)';
+  for(const s of splashes){
+    ctx.globalAlpha=s.life;
+    ctx.beginPath();
+    ctx.arc(s.x*SCALE,s.y*SCALE,2,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+// ─── UI BUILDER ──────────────────────────────────────────────────────────────
+let selMat=M.ELD;
+let brushSize=4;
+let painting=false, erasing=false, lastGx=-1, lastGy=-1;
+
+const MAT_UI=[
+  {m:M.ELD,   l:'Ild 🔥',       c:'#f04810'},
+  {m:M.SAND,  l:'Sand 🏖️',      c:'#d7bc5f'},
+  {m:M.VATN,  l:'Vann 💧',      c:'#1e69d2'},
+  {m:M.KRUTT, l:'Krutt 💣',     c:'#44444a'},
+  {m:M.OLJE,  l:'Olje ⛽',      c:'#342410'},
+  {m:M.LAVA,  l:'Lava 🌋',      c:'#ee3e04'},
+  {m:M.IS,    l:'Is ❄️',        c:'#c0e1ff'},
+  {m:M.TRE,   l:'Tre 🪵',       c:'#6c411e'},
+  {m:M.BETONG,l:'Betong 🏗️',   c:'#91949c'},
+  {m:M.GLAS,  l:'Glass 🪟',     c:'#bddcf0'},
+  {m:M.TNT,   l:'TNT 💥',       c:'#d42a2a'},
+  {m:M.SILD,  l:'Sild 🐟',      c:'#9bcd7d'},
+  {m:M.ELEC,  l:'Strøm ⚡',     c:'#f5eb28'},
+  {m:M.SYRE,  l:'Syre 🧪',      c:'#2dd232'},
+  {m:M.FYRV,  l:'Fyrverkeri 🎆',c:'#d29914'},
+];
+
+(function buildUI(){
+  const ui=document.getElementById('ui');
+
+  for(const item of MAT_UI){
+    const btn=document.createElement('button');
+    btn.className='mat-btn'+(item.m===selMat?' active':'');
+    btn.innerHTML=`<span class="swatch" style="background:${item.c}"></span>${item.l}`;
+    btn.onclick=()=>{
+      selMat=item.m;
+      ui.querySelectorAll('.mat-btn').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+    };
+    ui.appendChild(btn);
+  }
+
+  // Sep
+  const s1=document.createElement('div');s1.className='sep';ui.appendChild(s1);
+
+  // Wind toggle
+  const wBtn=document.createElement('button');
+  wBtn.className='ctrl-btn';wBtn.textContent='💨 Vind: av';
+  wBtn.onclick=()=>{
+    windOn=!windOn;
+    windStrength=windOn?(Math.random()<0.5?2:-2):0;
+    wBtn.textContent='💨 Vind: '+(windOn?(windStrength>0?'→':'←'):'av');
+    wBtn.classList.toggle('on',windOn);
+  };
+  ui.appendChild(wBtn);
+
+  // Speed
+  const speeds=[1,2,4];let si=0;
+  const sBtn=document.createElement('button');
+  sBtn.className='ctrl-btn';sBtn.textContent='⏩ 1×';
+  sBtn.onclick=()=>{si=(si+1)%3;simSpeed=speeds[si];sBtn.textContent='⏩ '+simSpeed+'×';};
+  ui.appendChild(sBtn);
+
+  // Sep
+  const s2=document.createElement('div');s2.className='sep';ui.appendChild(s2);
+
+  // Scene buttons
+  for(const[label,fn]of[
+    ['🌉 Brua',buildNaeroeysundbrua],
+    ['🌋 Lavaregn',buildLavaRegn],
+    ['🎆 GRATZ',buildTomScene],
+  ]){
+    const btn=document.createElement('button');
+    btn.className='ctrl-btn';btn.textContent=label;
+    btn.onclick=fn;ui.appendChild(btn);
+  }
+
+  // Sep
+  const s3=document.createElement('div');s3.className='sep';ui.appendChild(s3);
+
+  // Brush
+  const bw=document.createElement('div');bw.id='brush-wrap';
+  bw.innerHTML=`<label>Pensel: <span id="bv">4</span></label><input type="range" id="brush-size" min="1" max="20" value="4">`;
+  ui.appendChild(bw);
+  document.getElementById('brush-size').addEventListener('input',e=>{
+    brushSize=+e.target.value;
+    document.getElementById('bv').textContent=brushSize;
+  });
+})();
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+function gridPos(e){
+  const r=canvas.getBoundingClientRect();
+  const sx=canvas.width/r.width, sy=canvas.height/r.height;
+  return[
+    Math.floor((e.clientX-r.left)*sx/SCALE),
+    Math.floor((e.clientY-r.top)*sy/SCALE),
+  ];
+}
+
+function paint(x,y,erase){
+  const r=brushSize;
+  for(let dy=-r;dy<=r;dy++) for(let dx=-r;dx<=r;dx++){
+    if(dx*dx+dy*dy>r*r)continue;
+    const px=x+dx,py=y+dy;
+    if(erase){set(px,py,M.EMPTY);continue;}
+    const cur=get(px,py);
+    // Don't paint over BETONG/STEIN terrain — allow it but not on pylon/land
+    const life=selMat===M.ELD?70+Math.random()*80|0:selMat===M.ROYKE?40:selMat===M.ELEC?35:0;
+    set(px,py,selMat,life);
+  }
+}
+
+function paintLine(x0,y0,x1,y1,er){
+  const dx=x1-x0,dy=y1-y0,steps=Math.max(Math.abs(dx),Math.abs(dy));
+  for(let i=0;i<=steps;i++)
+    paint(Math.round(x0+dx*i/steps),Math.round(y0+dy*i/steps),er);
+}
+
+canvas.addEventListener('mousedown',e=>{
+  e.preventDefault();painting=true;erasing=e.button===2;
+  const[gx,gy]=gridPos(e);lastGx=gx;lastGy=gy;paint(gx,gy,erasing);
+});
+canvas.addEventListener('mousemove',e=>{
+  if(!painting)return;
+  const[gx,gy]=gridPos(e);
+  paintLine(lastGx,lastGy,gx,gy,erasing);
+  lastGx=gx;lastGy=gy;
+});
+canvas.addEventListener('mouseup',()=>{painting=false;});
+canvas.addEventListener('mouseleave',()=>{painting=false;});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+canvas.addEventListener('touchstart',e=>{
+  e.preventDefault();painting=true;erasing=false;
+  const[gx,gy]=gridPos(e.touches[0]);lastGx=gx;lastGy=gy;paint(gx,gy,false);
+},{passive:false});
+canvas.addEventListener('touchmove',e=>{
+  e.preventDefault();if(!painting)return;
+  const[gx,gy]=gridPos(e.touches[0]);
+  paintLine(lastGx,lastGy,gx,gy,false);lastGx=gx;lastGy=gy;
+},{passive:false});
+canvas.addEventListener('touchend',()=>{painting=false;});
+
+// ─── GAME LOOP ────────────────────────────────────────────────────────────────
+let lastT=0,accum=0;
+const STEP=16;
+
+function loop(ts){
+  requestAnimationFrame(loop);
+  const dt=Math.min(ts-lastT,50);lastT=ts;
+  globalT+=dt/1000;
+  accum+=dt;
+  const steps=Math.min(simSpeed,4);
+  let did=0;
+  while(accum>=STEP&&did<steps){update();accum-=STEP;did++;}
+  render();
+
+  // Clock display
+  const now=new Date();
+  document.getElementById('timedisp').textContent=
+    now.getHours().toString().padStart(2,'0')+':'+
+    now.getMinutes().toString().padStart(2,'0')+':'+
+    now.getSeconds().toString().padStart(2,'0');
+}
+
+buildTomScene();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
